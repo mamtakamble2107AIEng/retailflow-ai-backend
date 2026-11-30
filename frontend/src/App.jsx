@@ -26,14 +26,15 @@ import {
 } from "lucide-react";
 
 const navigation = [
-  { name: "Dashboard", icon: LayoutDashboard },
-  { name: "Products", icon: Package },
-  { name: "Orders", icon: ShoppingCart },
-  { name: "Inventory", icon: Boxes },
-  { name: "AI Assistant", icon: BrainCircuit },
+  { name: "Dashboard", icon: LayoutDashboard, id: "dashboard" },
+  { name: "Products", icon: Package, id: "products" },
+  { name: "Orders", icon: ShoppingCart, id: "orders" },
+  { name: "Inventory", icon: Boxes, id: "inventory" },
+  { name: "AI Assistant", icon: BrainCircuit, id: "ai-assistant" },
 ];
 
 function App() {
+  const [activeSection, setActiveSection] = useState("dashboard");
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -534,17 +535,24 @@ function App() {
             const Icon = item.icon;
 
             return (
-              <div
+              <button
                 key={item.name}
-                className={`flex items-center gap-3 p-3 rounded-lg cursor-pointer ${
-                  index === 0
+                onClick={() => {
+                  setActiveSection(item.id);
+                  document.getElementById(item.id)?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                }}
+                className={`w-full text-left flex items-center gap-3 p-3 rounded-lg cursor-pointer ${
+                  activeSection === item.id
                     ? "bg-blue-600 text-white"
                     : "text-slate-400 hover:bg-slate-800"
                 }`}
               >
                 <Icon size={19} />
                 <span>{item.name}</span>
-              </div>
+              </button>
             );
           })}
         </nav>
@@ -556,7 +564,7 @@ function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 min-w-0 p-5 md:p-8">
+      <main id="dashboard" className="flex-1 min-w-0 p-5 md:p-8">
         {loading && <p>Loading dashboard...</p>}
 
         {error && <p className="text-red-600">{error}</p>}
@@ -780,7 +788,10 @@ function App() {
         </section>
 
         {/* Inventory Alerts */}
-        <section className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+        <section
+          id="inventory"
+          className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200"
+        >
           <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
             <div className="flex items-center gap-2">
               <AlertTriangle className="text-orange-500" />
@@ -833,7 +844,10 @@ function App() {
         </footer>
 
         {/* Orders Management */}
-        <section className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
+        <section
+          id="orders"
+          className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8"
+        >
           <div className="flex justify-between items-center mb-6">
             <div>
               <h3 className="text-xl font-bold text-slate-800">
@@ -1302,7 +1316,10 @@ function App() {
         )}
 
         {/* Products Management */}
-        <section className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
+        <section
+          id="products"
+          className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8"
+        >
           <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
             <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
               <div>
@@ -1627,7 +1644,10 @@ function App() {
           </div>
         </section>
         {/* AI SHOPPING ASSISTANT */}
-        <section className="bg-white rounded-xl shadow-sm p-6 mt-6">
+        <section
+          id="ai-assistant"
+          className="bg-white rounded-xl shadow-sm p-6 mt-6"
+        >
           <div className="flex items-center gap-3 mb-5">
             <BrainCircuit size={28} className="text-purple-600" />
             <div>
