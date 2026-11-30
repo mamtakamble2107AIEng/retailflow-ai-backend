@@ -99,3 +99,16 @@ class OrderStatusUpdate(BaseModel):
     status: str = Field(
         pattern="^(pending|confirmed|shipped|delivered)$"
     )
+    
+
+class ShoppingAssistantRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=1000)
+
+
+class ShoppingAssistantResponse(BaseModel):
+    answer: str
+
+
+class ProductComparisonRequest(BaseModel):
+    product_name_1: str = Field(min_length=2, max_length=150)
+    product_name_2: str = Field(min_length=2, max_length=150)
