@@ -1,11 +1,37 @@
 
-from fastapi import FastAPI, FastAPI, HTTPException, Request, Depends
+from fastapi import FastAPI, FastAPI, HTTPException, Request, Depends, Query
 from sqlalchemy.orm import Session, selectinload
-
+from fastapi.middleware.cors import CORSMiddleware
 from app.database import engine
 from app.dependencies import get_db
 from app.models import Order, OrderItem, Product, User
-from app.schemas import ProductCreate, ProductResponse, ProductUpdate, UserCreate, UserResponse, UserLogin, Token, OrderCreate, OrderResponse, OrderStatusUpdate, OrderStatusUpdate
+from app.schemas import ProductComparisonRequest
+
+from app.inventory_forecasting import (
+    get_sales_history,
+    get_daily_sales,
+    forecast_product_demand,
+    get_inventory_alerts,
+    get_low_stock_alerts,
+    backtest_product_forecast
+)
+
+
+from app.schemas import (
+    ProductCreate,
+    ProductResponse,
+    ProductUpdate,
+    UserCreate,
+    UserResponse,
+    UserLogin,
+    Token,
+    OrderCreate,
+    OrderResponse,
+    OrderStatusUpdate,
+    ShoppingAssistantRequest,
+    ShoppingAssistantResponse,
+)
+
 from app.security import hash_password, verify_password
 from fastapi.responses import JSONResponse
 from app.auth import create_access_token, get_current_user, get_current_admin
@@ -13,11 +39,27 @@ from app.auth import create_access_token, get_current_user, get_current_admin
 from decimal import Decimal
 from sqlalchemy import select
 
+
+from app.recommendations import (
+    get_product_recommendations,
+    get_personalized_recommendations
+)
 # Create FastAPI application
 app = FastAPI(
     title="RetailFlow AI Backend",
     description="E-commerce management API",
     version="1.0.0"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -150,6 +192,14 @@ def read_current_user(
 ):
     return current_user
 
+@app.get("/admin/users", response_model=list[UserResponse])
+def get_all_users(
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin)
+):
+    users = db.query(User).order_by(User.created_at.desc()).all()
+
+    return users
 
 # Home API
 @app.get("/")
@@ -198,6 +248,243 @@ def get_products(db: Session = Depends(get_db),
                  current_user: User = Depends(get_current_user)):
     products = db.query(Product).all()
     return products
+
+
+@app.get("/recommendations/products/{product_id}")
+def recommend_products(
+    product_id: int,
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Find the selected product
+    target_product = db.query(Product).filter(
+        Product.id == product_id
+    ).first()
+
+    if not target_product:
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    # Retrieve available products
+    products = db.query(Product).filter(
+        Product.stock_quantity > 0
+    ).all()
+
+    # Generate recommendations
+    recommendations = get_product_recommendations(
+        products=products,
+        target_product_id=product_id,
+        limit=limit
+    )
+
+    return {
+        "target_product": target_product.name,
+        "recommendations": [
+            {
+                "product_id": item["product"].id,
+                "name": item["product"].name,
+                "description": item["product"].description,
+                "price": item["product"].price,
+                "similarity_score": item["similarity_score"]
+            }
+            for item in recommendations
+        ]
+    }
+
+
+@app.get("/recommendations/me")
+def recommend_for_current_user(
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Find products purchased through completed or confirmed orders
+    purchased_products = (
+        db.query(Product)
+        .join(OrderItem, OrderItem.product_id == Product.id)
+        .join(Order, Order.id == OrderItem.order_id)
+        .filter(
+            Order.user_id == current_user.id,
+            Order.status.in_(["confirmed", "shipped", "delivered"])
+        )
+        .distinct()
+        .all()
+    )
+
+    if not purchased_products:
+        return {
+            "message": "No purchase history found. Personalized recommendations are not available yet.",
+            "recommendations": []
+        }
+
+    # Exclude products the customer has already purchased
+    purchased_product_ids = [
+        product.id for product in purchased_products
+    ]
+
+    # Find available products not previously purchased
+    available_products = (
+        db.query(Product)
+        .filter(
+            Product.stock_quantity > 0,
+            ~Product.id.in_(purchased_product_ids)
+        )
+        .all()
+    )
+
+    # Generate personalized recommendations
+    recommendations = get_personalized_recommendations(
+        purchased_products=purchased_products,
+        available_products=available_products,
+        limit=limit
+    )
+
+    return {
+        "customer_id": current_user.id,
+        "purchase_history_count": len(purchased_products),
+        "recommendations": [
+            {
+                "product_id": item["product"].id,
+                "name": item["product"].name,
+                "description": item["product"].description,
+                "price": item["product"].price,
+                "similarity_score": item["similarity_score"]
+            }
+            for item in recommendations
+        ]
+    }
+from app.inventory_forecasting import (
+    get_sales_history,
+    get_daily_sales,
+    forecast_product_demand,
+    get_inventory_alerts,
+    get_low_stock_alerts
+)
+
+
+@app.get("/inventory/sales-history")
+def inventory_sales_history(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Retrieve historical sales data."""
+
+    sales_df = get_sales_history(db)
+
+    if sales_df.empty:
+        return {
+            "message": "No sales history available.",
+            "total_records": 0,
+            "sales": []
+        }
+
+    sales = sales_df.copy()
+
+    sales["date"] = (
+        sales["date"].astype(str)
+    )
+
+    return {
+        "total_records": len(sales),
+        "sales": sales.to_dict(orient="records")
+    }
+
+
+@app.get("/inventory/forecast/{product_id}")
+def inventory_demand_forecast(
+    product_id: int,
+    forecast_days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Forecast product demand."""
+
+    product = db.query(Product).filter(
+        Product.id == product_id
+    ).first()
+
+    if not product:
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    daily_sales = get_daily_sales(db)
+
+    forecast = forecast_product_demand(
+        daily_sales,
+        product_id,
+        forecast_days
+    )
+
+    return {
+        "product_id": product.id,
+        "product_name": product.name,
+        "current_stock": product.stock_quantity,
+        "forecast": forecast
+    }
+
+
+@app.get("/inventory/low-stock-alerts")
+def inventory_low_stock_alerts(
+    minimum_stock: int = Query(default=10, ge=1),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Retrieve products with low inventory."""
+
+    alerts = get_low_stock_alerts(
+        db,
+        minimum_stock
+    )
+
+    return {
+        "minimum_stock": minimum_stock,
+        "total_alerts": len(alerts),
+        "alerts": alerts
+    }
+from app.inventory_forecasting import (
+    get_sales_history,
+    get_daily_sales,
+    forecast_product_demand,
+    get_low_stock_alerts,
+    backtest_product_forecast
+)
+
+
+@app.get("/inventory/forecast-evaluation/{product_id}")
+def inventory_forecast_evaluation(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Evaluate demand forecasting using historical sales."""
+
+    product = db.query(Product).filter(
+        Product.id == product_id
+    ).first()
+
+    if not product:
+        raise HTTPException(
+            status_code=404,
+            detail="Product not found"
+        )
+
+    daily_sales = get_daily_sales(db)
+
+    evaluation = backtest_product_forecast(
+        daily_sales,
+        product_id
+    )
+
+    return {
+        "product_id": product.id,
+        "product_name": product.name,
+        "evaluation": evaluation
+    }
 
 
 @app.get("/products/{product_id}", response_model=ProductResponse)
@@ -531,3 +818,116 @@ def cancel_order(
         db.rollback()
         raise
 
+from app.shopping_assistant import (
+    answer_shopping_question,
+    answer_product_question,
+    compare_products
+)
+
+
+@app.post(
+    "/ai/shopping-assistant",
+    response_model=ShoppingAssistantResponse,
+    tags=["AI Shopping Assistant"]
+)
+def shopping_assistant(
+    request: ShoppingAssistantRequest,
+    current_user: User = Depends(get_current_user)
+):
+    answer = answer_shopping_question(request.question)
+
+    return ShoppingAssistantResponse(
+        answer=answer
+    )
+@app.post(
+    "/ai/product-assistant",
+    tags=["AI Shopping Assistant"]
+)
+
+    
+def product_shopping_assistant(
+    request: ShoppingAssistantRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    answer = answer_product_question(
+        request.question,
+        db
+    )
+
+    return {
+        "answer": answer
+    }
+
+    
+@app.post(
+    "/ai/product-comparison",
+    tags=["AI Shopping Assistant"]
+)
+def product_comparison(
+    request: ProductComparisonRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result = compare_products(
+        request.product_name_1,
+        request.product_name_2,
+        db
+    )
+
+    return {
+        "comparison": result
+    }
+    
+@app.get("/inventory/intelligence-dashboard")
+def inventory_intelligence_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Combined inventory intelligence dashboard."""
+
+    products = db.query(Product).all()
+
+    daily_sales = get_daily_sales(db)
+
+    low_stock_alerts = get_low_stock_alerts(db)
+    inventory_alerts = get_inventory_alerts(db)
+
+    product_insights = []
+    total_forecasted_demand = 0
+
+    for product in products:
+
+        forecast = forecast_product_demand(
+            daily_sales,
+            product.id,
+            forecast_days=7
+        )
+
+        backtesting = backtest_product_forecast(
+            daily_sales,
+            product.id
+        )
+
+        total_forecasted_demand += forecast.get(
+            "forecast_total_demand", 0
+        )
+
+        product_insights.append({
+            "product_id": product.id,
+            "product_name": product.name,
+            "current_stock": product.stock_quantity,
+            "forecast": forecast,
+            "backtesting": backtesting
+        })
+
+    return {
+        "forecast_days": 7,
+        "total_products": len(products),
+        "total_low_stock_alerts": len(low_stock_alerts),
+        "total_inventory_alerts": len(inventory_alerts),
+        "total_forecasted_demand": total_forecasted_demand,
+        "products": product_insights,
+        "inventory_alerts": inventory_alerts,
+        "low_stock_alerts": low_stock_alerts
+    }
